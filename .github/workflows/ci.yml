@@ -1,0 +1,48 @@
+name: NativeSBox CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nativesbox-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify-and-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12+
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: planes/aiops/webrtc-gateway/go.sum
+
+      - name: Install sandbox, CLI & Python dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends bubblewrap kustomize
+          python -m venv "$HOME/.venvs/nativesbox"
+          "$HOME/.venvs/nativesbox/bin/pip" install --upgrade pip fastapi uvicorn
+
+      - name: Generate ephemeral local test certs & run baseline checks
+        run: |
+          ./scripts/gen-local-certs.sh ./.local-certs
+          ./scripts/verify-all.sh
+          ./deploy/local/bootstrap.sh
+
+      - name: Run E2E verification suite
+        run: |
+          "$HOME/.venvs/nativesbox/bin/python" tests/e2e/test_aiops_planes.py
