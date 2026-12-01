@@ -12,5 +12,5 @@ certs: ## Generate local certs in ./.local-certs
 verify: ## Run local verification checks
 	./scripts/verify-all.sh
 
-local-up: certs ## Start local NativeSBox MCP Hub + Pion WebRTC WebTerminal
+local-up: certs ## Start local NativeSBox bootstrap
 	./deploy/local/bootstrap.sh

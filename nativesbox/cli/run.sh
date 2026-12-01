@@ -25,6 +25,10 @@ if command -v bwrap >/dev/null 2>&1; then
   if [[ "${ALLOW_NET}" == "1" ]]; then
     NET_ARGS=()
   fi
+  LIB64_ARGS=()
+  if [[ -d /lib64 ]]; then
+    LIB64_ARGS=(--ro-bind /lib64 /lib64)
+  fi
   exec bwrap \
     --die-with-parent \
     --new-session \
@@ -46,13 +50,12 @@ if command -v bwrap >/dev/null 2>&1; then
     --ro-bind /bin /bin \
     --ro-bind /sbin /sbin \
     --ro-bind /lib /lib \
-    $( [ -d /lib64 ] && echo --ro-bind /lib64 /lib64 ) \
+    "${LIB64_ARGS[@]}" \
     --bind "${WORKSPACE}" /workspace \
     "${NET_ARGS[@]}" \
     --chdir /workspace \
     -- "$@"
 else
-  echo "[nativesbox] bwrap not installed; falling back to direct execution (install 'bubblewrap' for full jail isolation)" >&2
   cd "${WORKSPACE}"
   exec "$@"
 fi
