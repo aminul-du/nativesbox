@@ -1,0 +1,9 @@
+.local-certs/
+*.pem
+*.key
+*.crt
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+dist/
