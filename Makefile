@@ -1,16 +1,27 @@
 SHELL := /usr/bin/env bash
 .DEFAULT_GOAL := help
 
-VENV_UVICORN := $(HOME)/.venvs/nativesbox/bin/uvicorn
-VENV_PYTHON := $(HOME)/.venvs/nativesbox/bin/python
+VENV_DIR := $(HOME)/.venvs/nativesbox
+VENV_PIP := $(VENV_DIR)/bin/pip
+VENV_UVICORN := $(VENV_DIR)/bin/uvicorn
+VENV_PYTHON := $(VENV_DIR)/bin/python
 
-.PHONY: help certs verify local-up mcp-run model-run test-e2e
+.PHONY: help certs verify vendor local-up mcp-run model-run test-e2e
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-18s\033[0m %s\n", $$1, $$2}'
 
 certs: ## Generate local certs in ./.local-certs
 	./scripts/gen-local-certs.sh ./.local-certs
+
+vendor: ## Vendor Go modules and Python wheelhouse for offline/native builds
+	mkdir -p vendor/python
+	if command -v go >/dev/null 2>&1; then \
+		(cd planes/aiops/webrtc-gateway && go mod tidy && go mod vendor); \
+	fi
+	if [ -x "$(VENV_PIP)" ]; then \
+		rm -rf vendor/python/* && "$(VENV_PIP)" download --dest vendor/python fastapi uvicorn pydantic; \
+	fi
 
 verify: ## Run local verification checks
 	./scripts/verify-all.sh

@@ -5,12 +5,20 @@ import hmac
 import json
 import os
 import re
+import sys
 import time
 import uuid
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from nativesbox.security.identity_audit import sign_audit_entry, validate_spiffe_id
 
 PROTOCOL_VERSION = "2026-07-28"
 SAFE_CMD_RE = re.compile(r"^[A-Za-z0-9_./ \-]+$")
@@ -20,18 +28,20 @@ SESSIONS: dict[str, dict[str, Any]] = {}
 AUDIT_LOG: list[dict[str, Any]] = []
 
 
-def _record_audit(tool: str, status: str, detail: dict[str, Any]) -> None:
+def _record_audit(tool: str, status: str, detail: dict[str, Any], spiffe_id: str | None = None) -> None:
     prev_hash = AUDIT_LOG[-1]["hash"] if AUDIT_LOG else "0" * 64
-    entry = {
+    entry: dict[str, Any] = {
         "seq": len(AUDIT_LOG) + 1,
         "ts": int(time.time()),
         "tool": tool,
         "status": status,
+        "spiffe_id": spiffe_id or "none",
         "detail": detail,
         "prev_hash": prev_hash,
     }
     digest = hashlib.sha256(json.dumps(entry, sort_keys=True).encode("utf-8")).hexdigest()
     entry["hash"] = digest
+    entry["signature"] = sign_audit_entry(entry)
     AUDIT_LOG.append(entry)
 
 
@@ -93,7 +103,7 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
-def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+def _execute_tool(name: str, args: dict[str, Any], spiffe_id: str | None = None) -> dict[str, Any]:
     if name == "gnmic_query_telemetry":
         target = str(args.get("target", "")).strip()
         path = str(args.get("path", "")).strip()
@@ -105,7 +115,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "mode": "local-lab-simulated",
             "sample": {"oper-status": "UP", "in-octets": 1048576},
         }
-        _record_audit(name, "ALLOWED", {"target": target, "path": path})
+        _record_audit(name, "ALLOWED", {"target": target, "path": path}, spiffe_id)
         return result
 
     if name == "netmiko_show_command":
@@ -114,10 +124,10 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         if not host or not cmd:
             raise ValueError("host and command are required")
         if not SAFE_CMD_RE.match(cmd):
-            _record_audit(name, "REJECTED_CHARS", {"host": host, "command": cmd})
+            _record_audit(name, "REJECTED_CHARS", {"host": host, "command": cmd}, spiffe_id)
             raise ValueError("Command contains disallowed shell/control characters")
         if not cmd.lower().startswith(READONLY_PREFIXES):
-            _record_audit(name, "DENIED_MUTATION", {"host": host, "command": cmd})
+            _record_audit(name, "DENIED_MUTATION", {"host": host, "command": cmd}, spiffe_id)
             raise PermissionError("Only read-only show/display/get commands are permitted here")
         result = {
             "host": host,
@@ -125,7 +135,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             "status": "ok",
             "output": f"[{host}] read-only check passed for: {cmd}",
         }
-        _record_audit(name, "ALLOWED", {"host": host, "command": cmd})
+        _record_audit(name, "ALLOWED", {"host": host, "command": cmd}, spiffe_id)
         return result
 
     if name == "netmiko_apply_approved_config":
@@ -134,7 +144,7 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         cmds = args.get("config_commands")
         token = str(args.get("approval_token", "")).strip()
         if not secret or len(token) != 64 or not isinstance(cmds, list) or not cmds:
-            _record_audit(name, "DENIED_MISSING_APPROVAL", {"host": host})
+            _record_audit(name, "DENIED_MISSING_APPROVAL", {"host": host}, spiffe_id)
             raise PermissionError("Valid HMAC approval token and config_commands are required")
         expected = hmac.new(
             secret.encode("utf-8"),
@@ -142,9 +152,9 @@ def _execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             hashlib.sha256,
         ).hexdigest()
         if not hmac.compare_digest(expected, token):
-            _record_audit(name, "DENIED_INVALID_TOKEN", {"host": host})
+            _record_audit(name, "DENIED_INVALID_TOKEN", {"host": host}, spiffe_id)
             raise PermissionError("Approval token HMAC verification failed")
-        _record_audit(name, "APPROVED_APPLIED", {"host": host, "count": len(cmds)})
+        _record_audit(name, "APPROVED_APPLIED", {"host": host, "count": len(cmds)}, spiffe_id)
         return {"host": host, "applied": len(cmds), "status": "verified-dry-run"}
 
     if name == "webterminal_audit_tail":
@@ -167,7 +177,11 @@ async def mcp_endpoint(
     req: JsonRpcRequest,
     response: Response,
     mcp_session_id: str | None = Header(default=None, alias="Mcp-Session-Id"),
+    x_spiffe_id: str | None = Header(default=None, alias="X-Spiffe-Id"),
 ) -> dict[str, Any]:
+    if not validate_spiffe_id(x_spiffe_id):
+        raise HTTPException(status_code=401, detail="Invalid or missing SPIFFE identity")
+
     if req.method == "initialize":
         sid = mcp_session_id or str(uuid.uuid4())
         SESSIONS[sid] = {"created_at": int(time.time()), "protocolVersion": PROTOCOL_VERSION}
@@ -191,7 +205,7 @@ async def mcp_endpoint(
         if not isinstance(tool_args, dict):
             raise HTTPException(status_code=400, detail="arguments must be a JSON object")
         try:
-            payload = _execute_tool(tool_name, tool_args)
+            payload = _execute_tool(tool_name, tool_args, x_spiffe_id)
             return {
                 "jsonrpc": "2.0",
                 "id": req.id,
