@@ -1,0 +1,49 @@
+apiVersion: cilium.io/v1alpha1
+kind: TracingPolicy
+metadata:
+  name: nativesbox-aiops-runtime-containment
+  labels:
+    app.kubernetes.io/part-of: nativesbox
+    security.nativesbox.io/profile: hack23-hardened
+spec:
+  kprobes:
+    - call: "sys_execve"
+      syscall: true
+      args:
+        - index: 0
+          type: "string"
+      selectors:
+        - matchNamespaces:
+            - namespace: "aiops-plane"
+              operator: In
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - "/bin/sh"
+                - "/usr/bin/curl"
+                - "/usr/bin/wget"
+                - "/usr/bin/nc"
+                - "/usr/bin/ncat"
+          matchActions:
+            - action: Sigkill
+    - call: "security_file_open"
+      syscall: false
+      args:
+        - index: 0
+          type: "file"
+      selectors:
+        - matchNamespaces:
+            - namespace: "ai-core"
+              operator: In
+            - namespace: "aiops-plane"
+              operator: In
+          matchArgs:
+            - index: 0
+              operator: Prefix
+              values:
+                - "/etc/shadow"
+                - "/root/.ssh"
+                - "/var/run/secrets/kubernetes.io/serviceaccount/token"
+          matchActions:
+            - action: Post

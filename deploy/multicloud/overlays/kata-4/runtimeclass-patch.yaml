@@ -1,0 +1,9 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-aiops-hub
+  namespace: aiops-plane
+spec:
+  template:
+    spec:
+      runtimeClassName: kata-qemu

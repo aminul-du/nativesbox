@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-gateway
+  namespace: ai-core
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: model-gateway
+  template:
+    metadata:
+      labels:
+        app: model-gateway
+        app.kubernetes.io/part-of: nativesbox
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: model-gateway
+          image: ghcr.io/aminul-du/nativesbox/model-gateway:2026.4.0
+          ports:
+            - containerPort: 8090
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-aiops-hub
+  namespace: aiops-plane
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcp-aiops-hub
+  template:
+    metadata:
+      labels:
+        app: mcp-aiops-hub
+        app.kubernetes.io/part-of: nativesbox
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10002
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcp-aiops-hub
+          image: ghcr.io/aminul-du/nativesbox/mcp-aiops-hub:2026.4.0
+          ports:
+            - containerPort: 8085
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
