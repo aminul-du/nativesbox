@@ -15,10 +15,17 @@ MODEL_HEALTH_URL = os.environ.get("MODEL_HEALTH_URL", "http://127.0.0.1:8090/hea
 MODEL_AUDIT_URL = os.environ.get("MODEL_AUDIT_URL", "http://127.0.0.1:8090/audit/tail?limit=50")
 
 
-def http_json(method: str, url: str, payload: dict | None = None) -> tuple[int, dict]:
+def http_json(
+    method: str,
+    url: str,
+    payload: dict | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict]:
     data = json.dumps(payload).encode("utf-8") if payload is not None else None
-    headers = {"Content-Type": "application/json"} if payload is not None else {}
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    req_headers = {"Content-Type": "application/json"} if payload is not None else {}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
             body = json.loads(resp.read().decode("utf-8"))
@@ -55,7 +62,12 @@ def main() -> int:
     # 2. MCP tools/list
     code, tools_resp = http_json("POST", MCP_URL, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
     tool_names = {t["name"] for t in tools_resp["result"]["tools"]}
-    assert {"gnmic_query_telemetry", "netmiko_show_command", "netmiko_apply_approved_config", "webterminal_audit_tail"} <= tool_names
+    assert {
+        "gnmic_query_telemetry",
+        "netmiko_show_command",
+        "netmiko_apply_approved_config",
+        "webterminal_audit_tail",
+    } <= tool_names
 
     # 3. Read-only show command allowed
     code, show_ok = http_json(
@@ -116,7 +128,7 @@ def main() -> int:
     )
     assert code == 403, f"Expected 403 on prompt injection, got {code}: {chat_blocked}"
 
-    # 6. Verify hash-chained audit entries on model gateway
+    # 6. Verify hash-chained & HMAC-signed audit entries on model gateway
     code, audit_resp = http_json("GET", MODEL_AUDIT_URL)
     entries = audit_resp.get("entries", [])
     assert code == 200 and len(entries) >= 2, audit_resp
@@ -124,8 +136,43 @@ def main() -> int:
         expected_prev = "0" * 64 if idx == 0 else entries[idx - 1]["hash"]
         assert entry["prev_hash"] == expected_prev, (idx, entry)
         assert len(entry["hash"]) == 64
+        assert entry.get("signature", "").startswith("sha256:"), entry
 
-    print("E2E verification passed: MCP 2026-07-28, tool policy gating, prompt guard, and audit hash chain.")
+    # 7. Verify strict SPIFFE enforcement when NATIVESBOX_REQUIRE_SPIFFE=1
+    spiffe_env = os.environ.copy()
+    spiffe_env["NATIVESBOX_REQUIRE_SPIFFE"] = "1"
+    strict_mcp = subprocess.Popen(
+        [sys.executable, "-m", "uvicorn", "server:app", "--host", "127.0.0.1", "--port", "18085"],
+        cwd="planes/aiops/mcp-aiops-hub",
+        env=spiffe_env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_for_health("http://127.0.0.1:18085/healthz")
+        unauth_code, _ = http_json(
+            "POST",
+            "http://127.0.0.1:18085/mcp",
+            {"jsonrpc": "2.0", "id": 10, "method": "tools/list", "params": {}},
+        )
+        assert unauth_code == 401, f"Expected 401 without SPIFFE ID, got {unauth_code}"
+
+        auth_code, auth_body = http_json(
+            "POST",
+            "http://127.0.0.1:18085/mcp",
+            {"jsonrpc": "2.0", "id": 11, "method": "tools/list", "params": {}},
+            headers={"X-Spiffe-Id": "spiffe://nativesbox.local/ns/ai-core/sa/model-gateway"},
+        )
+        assert auth_code == 200 and "result" in auth_body, auth_body
+    finally:
+        if strict_mcp.poll() is None:
+            strict_mcp.terminate()
+            try:
+                strict_mcp.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                strict_mcp.kill()
+
+    print("E2E verification passed: MCP 2026-07-28, tool policy gating, prompt guard, signed audit chain, and SPIFFE.")
     return 0
 
 
